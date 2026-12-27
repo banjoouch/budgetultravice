@@ -3389,6 +3389,14 @@ static void STDMETHODCALLTYPE Hk_ClEndQuery(List* self, ID3D12QueryHeap* h, D3D1
 // One direct DispatchMesh, batched: its compute passes now, its draws when the batch is flushed.
 static void BatchedDispatchMesh(List* self, ClState* s, EmuPso* e, UINT x, UINT y, UINT z, UINT cx, UINT cy, UINT cz) {
     using DispatchFn = void(STDMETHODCALLTYPE*)(List*, UINT, UINT, UINT);
+    // These vectors grow with the batch, so reserve once per command list
+    // instead of making their backing stores grow during frame recording.
+    if (s->pend.capacity() < g_batchMax || s->rasHist.capacity() < g_batchMax ||
+        s->spans.capacity() < (size_t)g_batchMax * 4) {
+        s->pend.reserve(g_batchMax);
+        s->rasHist.reserve(g_batchMax);
+        s->spans.reserve((size_t)g_batchMax * 4);
+    }
     s->inEmu = true;
     for (UINT oz = 0; oz < z; oz += cz)
         for (UINT oy = 0; oy < y; oy += cy)

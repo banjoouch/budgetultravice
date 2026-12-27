@@ -205,6 +205,15 @@ void fill(uint3 id : SV_GroupID, uint slot : SV_GroupIndex) {
     uint2 geometry = uint2(job[1], job[2]);
     uint clusters = job[3];
     uint group = id.x - job[7];
+    uint base = 0x80000000 | group << 7;
+    uint output = (FIRST + id.x * CORNERS + slot * 3) * 4;
+    // The old path still emitted three references to vertex zero for these
+    // slots. Keep those exact indices, but skip the per-slot cluster/list
+    // lookup when the mesh has no clusters at all.
+    if (clusters == 0) {
+        indices.Store3(output, uint3(base, base, base));
+        return;
+    }
     uint first = group << shift;
     uint at = first;
     uint copy = 0;
@@ -227,11 +236,17 @@ void fill(uint3 id : SV_GroupID, uint slot : SV_GroupIndex) {
     uint copies = shift != 0 ? min(first + (1u << shift), job[4]) - first : 1;
     uint all_vertices = copies * vertices;
     uint all_triangles = copies * triangles;
+    // Slots beyond the actual triangles are degenerate in the old path.
+    // Avoid reading their triangle-index words and write the same references.
+    if (slot >= all_triangles || all_vertices == 0 || all_vertices > 128 ||
+        all_triangles == 0 || all_triangles > 128) {
+        indices.Store3(output, uint3(base, base, base));
+        return;
+    }
     uint from = (head.y >> 16) | ((head.x << 1) & 0x10000);
     uint t = word(geometry, 12 + clusters * 16 + (slot - triangles * copy + from) * 4);
     uint3 v = (uint3(t, t >> 7, t >> 14) & 127) + vertices * copy;
     bool drawn = clusters != 0 && slot < all_triangles && all_vertices - 1 < 128 && all_triangles - 1 < 128
         && all(v < all_vertices) && v.x != v.y && v.y != v.z && v.x != v.z;
-    uint base = 0x80000000 | group << 7;
-    indices.Store3((FIRST + id.x * CORNERS + slot * 3) * 4, base | (drawn ? v : 0));
+    indices.Store3(output, base | (drawn ? v : 0));
 }
