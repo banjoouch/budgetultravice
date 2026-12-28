@@ -1002,6 +1002,8 @@ pub(crate) struct State {
     /// (`crate::meshemu::Batch`): ended by whatever may write arguments or
     /// waits for writes ([`State::corner_close`]).
     corner: Option<crate::meshemu::Batch>,
+    /// CPU-side deduplication workspace reused across corner batches.
+    mesh_jobs: crate::meshemu::Jobs,
     /// Whether the host list's index buffer is the one of the mesh draws
     /// (`crate::meshemu::index_view`), and `input_index` none for it.
     mesh_indices: bool,
@@ -7458,6 +7460,7 @@ impl State {
             noted_pipelines,
             kept_unk,
             corner,
+            mesh_jobs,
             cbv_cache_key,
             cbv_epoch,
             cbv_gpu_cache,
@@ -7585,6 +7588,7 @@ impl State {
         noted_pipelines.clear();
         kept_unk.reuse();
         *corner = None;
+        mesh_jobs.clear();
         *cbv_cache_key = Default::default();
         *cbv_epoch = 0;
         cbv_gpu_cache.clear();
@@ -7669,11 +7673,13 @@ impl State {
         let finds = recipe.filter(|_| heap.is_some()).and_then(|r| self.mesh_finds(p, r));
         let direct = matches!(groups, Groups::Count(_));
         let open = self.corner.as_mut().filter(|b| b.takes(heap));
-        let mut at = open.and_then(|b| b.place(groups, way.vertices, finds));
+        let mut at =
+            open.and_then(|b| b.place(&mut self.mesh_jobs, groups, way.vertices, finds));
         if at.is_none() {
             // (the number of a draw the title gave itself needs no pass)
             let Groups::Record(args, _) = groups else { return false };
             self.corner = None;
+            self.mesh_jobs.clear();
             let Some(mut b) = Batch::open(list, args, heap) else { return false };
             // The passes set their own compute root signature and pipeline:
             // the draw's pipeline is put back, which the list has kept.
@@ -7682,7 +7688,7 @@ impl State {
             // SAFETY: an open list, and the pipeline the last bind set on it.
             unsafe { list.list.SetPipelineState(ID3D12PipelineState::from_raw_borrowed(&pso)) };
             crate::cardzones::mark(list, p.pso.as_raw() as u64, || crate::cardzones::pipeline(p));
-            at = b.place(groups, way.vertices, finds);
+            at = b.place(&mut self.mesh_jobs, groups, way.vertices, finds);
             self.corner = Some(b);
         }
         let (Some(b), Some((at, indexed))) = (&mut self.corner, at) else { return false };
@@ -7876,6 +7882,7 @@ impl State {
             rect_indirect_cache: _,
             clamp_run,
             corner,
+            mesh_jobs: _,
             fed_held: _,
             kept_list: _,
             kept_ptrs: _,

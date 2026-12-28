@@ -847,21 +847,37 @@ pub(crate) enum Groups<'a> {
 /// A job: (source, word, vertices), and an indexed draw's.
 type Job = ((u32, u32, u32), Finds);
 
-/// The jobs of a [`Batch`], in the order they came, each once.
-struct Jobs {
+/// Per-list job deduplication workspace, reused as batches open and close.
+pub(crate) struct Jobs {
     known: Vec<Job>,
     /// Where each is found again: at the place its hash names or the next
-    /// free one after it, its number and one. (A mesh draw looked at the jobs
-    /// one by one, a hundred of them on average, at every draw.)
+    /// free one after it, its index plus one and the generation. (A mesh draw
+    /// looked at the jobs one by one, a hundred of them on average, at every draw.)
     places: Box<[u16; Jobs::PLACES]>,
+    generation: u16,
 }
 
 impl Jobs {
     /// Twice as many as there are jobs, so that a search ends.
     const PLACES: usize = 2 * JOBS as usize;
+    const PLACE_BITS: u32 = Self::PLACES.trailing_zeros();
+    const PLACE_MASK: u16 = (1 << Self::PLACE_BITS) - 1;
+    const GENERATIONS: u16 = u16::MAX >> Self::PLACE_BITS;
 
     fn new() -> Self {
-        Self { known: Vec::with_capacity(32), places: Box::new([0; Jobs::PLACES]) }
+        Self { known: Vec::with_capacity(32), places: Box::new([0; Jobs::PLACES]), generation: 1 }
+    }
+
+    /// Reuses the per-list workspace after a batch ends, clearing only its
+    /// generation instead of writing the whole hash table each time.
+    pub(crate) fn clear(&mut self) {
+        self.known.clear();
+        if self.generation == Self::GENERATIONS {
+            self.places.fill(0);
+            self.generation = 1;
+        } else {
+            self.generation += 1;
+        }
     }
 
     fn hash(((source, word, vertices), finds): &Job) -> usize {
@@ -879,19 +895,29 @@ impl Jobs {
     fn put(&mut self, job: &Job) -> Option<(usize, bool)> {
         let mut at = Self::hash(job);
         loop {
-            match usize::from(self.places[at]) {
-                0 => break,
-                n if self.known[n - 1] == *job => return Some((n - 1, false)),
-                _ => at = (at + 1) % Jobs::PLACES,
+            let placed = self.places[at];
+            if placed >> Self::PLACE_BITS != self.generation {
+                break;
             }
+            let n = usize::from(placed & Self::PLACE_MASK);
+            if self.known[n - 1] == *job {
+                return Some((n - 1, false));
+            }
+            at = (at + 1) % Jobs::PLACES;
         }
         let i = self.known.len();
         if i == JOBS as usize {
             return None;
         }
         self.known.push(*job);
-        self.places[at] = i as u16 + 1;
+        self.places[at] = (self.generation << Self::PLACE_BITS) | (i as u16 + 1);
         Some((i, true))
+    }
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -907,8 +933,6 @@ pub(crate) struct Batch {
     base: u64,
     /// The host copies the pass reads, by number (0: none).
     sources: [u64; SOURCES],
-    /// The jobs so far.
-    jobs: Jobs,
     /// The first three of [`DRAWN`] from it, told when it ends: all threads
     /// that translate count there.
     drawn: [u32; 3],
@@ -1046,7 +1070,6 @@ impl Batch {
             scratch,
             base,
             sources: sources.map(|(id, _)| id),
-            jobs: Jobs::new(),
             drawn: [0; 3],
             heap: index.map(|(_, heap)| heap.ptr),
         })
@@ -1063,7 +1086,13 @@ impl Batch {
     /// triangles are found; and whether it is an indexed draw's. A job is
     /// added if there is none. `None` if the pass cannot read that copy or has
     /// no room left.
-    pub(crate) fn place(&mut self, groups: Groups<'_>, vertices: u32, finds: Option<Finds>) -> Option<(u64, bool)> {
+    pub(crate) fn place(
+        &mut self,
+        jobs: &mut Jobs,
+        groups: Groups<'_>,
+        vertices: u32,
+        finds: Option<Finds>,
+    ) -> Option<(u64, bool)> {
         let (source, word) = match groups {
             Groups::Record(copy, offset) => {
                 let word = u32::try_from(offset / 4).ok().filter(|_| offset.is_multiple_of(4))?;
@@ -1076,18 +1105,25 @@ impl Batch {
                 (SOURCES as u32, n)
             }
         };
-        self.put(source, word, vertices, finds)
+        self.put(jobs, source, word, vertices, finds)
     }
 
     /// [`Batch::place`] for the record at word `word` of source `source`, or
     /// for `word` groups with the source after the last.
-    fn put(&mut self, source: u32, word: u32, vertices: u32, finds: Option<Finds>) -> Option<(u64, bool)> {
+    fn put(
+        &mut self,
+        jobs: &mut Jobs,
+        source: u32,
+        word: u32,
+        vertices: u32,
+        finds: Option<Finds>,
+    ) -> Option<(u64, bool)> {
         let finds = finds.filter(|_| self.heap.is_some()).unwrap_or([0; 8]);
         let indexed = self.heap.is_some();
         let key = ((source, word, vertices), finds);
         let slot = if indexed { INDEXED_SLOT } else { SLOT };
         let place = |i: usize| (self.base + i as u64 * u64::from(slot), finds[0] != 0);
-        let (i, new) = self.jobs.put(&key)?;
+        let (i, new) = jobs.put(&key)?;
         let at = place(i);
         if !new {
             return Some(at);
@@ -1685,11 +1721,16 @@ mod tests {
             let from = unsafe { source.GetGPUVirtualAddress() };
             let mut batch = Batch::over(&list, [(7, from); SOURCES], Some((&pass, start))).unwrap();
             // Jobs are added once the passes are recorded, as in a frame.
+            let mut job_keys = Jobs::new();
             let mut places = vec![];
             for (i, job) in jobs.iter().enumerate() {
                 let (from, word) = job.5.map_or((i as u32 % 4, 3 * i as u32), |n| (SOURCES as u32, n));
-                places.push(batch.put(from, word, 384, job.3).unwrap());
-                assert_eq!(batch.put(from, word, 384, job.3), places.last().copied(), "the same draw has the same place");
+                places.push(batch.put(&mut job_keys, from, word, 384, job.3).unwrap());
+                assert_eq!(
+                    batch.put(&mut job_keys, from, word, 384, job.3),
+                    places.last().copied(),
+                    "the same draw has the same place"
+                );
             }
             use crate::barriers::{ACCESS_COPY_SOURCE, SYNC_COPY};
             let (read, bytes) = ([SYNC_INDEX_INPUT, SYNC_COPY], u64::from(INDEX_BYTES));
