@@ -6,13 +6,17 @@ Needs Rust (rustup fetches the right version by itself) and Visual Studio's C++ 
 the Windows SDK. AMD's and SDL's files are downloaded from their makers once, into runtimes\.
 .PARAMETER Runtimes
 A folder that has those files already.
+.PARAMETER OutputDirectory
+The folder that receives BudgetVice and its zip. Defaults to dist\ beside the source.
 .PARAMETER ProfileData
 A merged LLVM profile of the engine. Without one the engine is a few percent slower.
 #>
 [CmdletBinding()]
 param(
     [string]$Runtimes,
-    [string]$ProfileData
+    [string]$OutputDirectory,
+    [string]$ProfileData,
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,7 +25,8 @@ $root = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$root\target" }
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
 $version = [regex]::Match((Get-Content "$root\apps\vice\Cargo.toml" -Raw), '(?m)^version = "(.+)"').Groups[1].Value
-$package = "$root\dist\BudgetVice"
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { "$root\dist" }
+$package = Join-Path $output 'BudgetVice'
 $engine = "$package\engine"
 
 # --- Files of others: name in the package, SHA-256, where they come from -------------------------
@@ -111,12 +116,15 @@ try {
     Get-Runtimes $Runtimes
 
     # Made again, so that no shader is packed whose source is gone.
-    if (Test-Path "$root\target\shader-replace") { Remove-Item "$root\target\shader-replace" -Recurse -Force }
-    $env:VODKA_BUILD_ID = "budgetvice-$version"
-    $flags = @('-Ctarget-cpu=x86-64-v3')
-    if ($ProfileData) { $flags += "-Cprofile-use=$(Resolve-Path $ProfileData)" }
-    Invoke-Cargo larp $flags
-    Invoke-Cargo vice @('-Ctarget-feature=+crt-static')
+    $shaderReplace = Join-Path $target 'shader-replace'
+    if (-not $SkipBuild) {
+        if (Test-Path $shaderReplace) { Remove-Item $shaderReplace -Recurse -Force }
+        $env:VODKA_BUILD_ID = "budgetvice-$version"
+        $flags = @('-Ctarget-cpu=x86-64-v3')
+        if ($ProfileData) { $flags += "-Cprofile-use=$(Resolve-Path $ProfileData)" }
+        Invoke-Cargo larp $flags
+        Invoke-Cargo vice @('-Ctarget-feature=+crt-static')
+    }
 
     # --- Pack ------------------------------------------------------------------------------------
 
@@ -126,7 +134,11 @@ try {
     Copy-To $engine "$target\release\vodka.exe", "$mesh\bin\d3d12.dll", "$mesh\bin\meshemu", "$root\apps\larp\ambient-live.txt", "$Runtimes\SDL3.dll"
     Copy-To "$engine\D3D12" "$root\third-party\agility\D3D12Core.dll"
     Copy-To "$engine\fsr" ($files | Where-Object { $_[0] -like 'fsr\*' } | ForEach-Object { "$Runtimes\$($_[0])" })
-    Copy-To "$engine\shader-replace" "$root\target\shader-replace\*"
+    if (Test-Path $shaderReplace) {
+        Copy-To "$engine\shader-replace" "$shaderReplace\*"
+    } else {
+        New-Item -ItemType Directory -Force "$engine\shader-replace" | Out-Null
+    }
 
     $licences = "$engine\licenses"
     Copy-To $licences "$Runtimes\sdl3-license.txt"
@@ -145,9 +157,9 @@ try {
         }.GetEnumerator()) { Copy-Item "$root\$($text.Value)" "$licences\$($text.Key)" }
     Write-CrateLicences "$licences\rust-libraries.txt"
 
-    $zip = "$root\dist\BudgetVice-$version.zip"
+    $zip = Join-Path $output "BudgetVice-$version.zip"
     if (Test-Path $zip) { Remove-Item $zip }
-    & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C "$root\dist" BudgetVice
+    & "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C $output BudgetVice
     if ($LASTEXITCODE) { throw 'The zip could not be written.' }
     Write-Host "`n$zip  $([math]::Round((Get-Item $zip).Length / 1MB)) MB`nSHA-256 $((Get-FileHash $zip -Algorithm SHA256).Hash)"
 } finally {
