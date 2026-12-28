@@ -850,6 +850,8 @@ type Job = ((u32, u32, u32), Finds);
 /// Per-list job deduplication workspace, reused as batches open and close.
 pub(crate) struct Jobs {
     known: Vec<Job>,
+    /// The last job and its slot: consecutive repeated records need no hash.
+    last: Option<(Job, usize)>,
     /// Where each is found again: at the place its hash names or the next
     /// free one after it, its index plus one and the generation. (A mesh draw
     /// looked at the jobs one by one, a hundred of them on average, at every draw.)
@@ -865,13 +867,19 @@ impl Jobs {
     const GENERATIONS: u16 = u16::MAX >> Self::PLACE_BITS;
 
     fn new() -> Self {
-        Self { known: Vec::with_capacity(32), places: Box::new([0; Jobs::PLACES]), generation: 1 }
+        Self {
+            known: Vec::with_capacity(32),
+            last: None,
+            places: Box::new([0; Jobs::PLACES]),
+            generation: 1,
+        }
     }
 
     /// Reuses the per-list workspace after a batch ends, clearing only its
     /// generation instead of writing the whole hash table each time.
     pub(crate) fn clear(&mut self) {
         self.known.clear();
+        self.last = None;
         if self.generation == Self::GENERATIONS {
             self.places.fill(0);
             self.generation = 1;
@@ -893,6 +901,11 @@ impl Jobs {
     /// The number of `job`, and whether it is one of them only now. `None` if
     /// there is no room for it.
     fn put(&mut self, job: &Job) -> Option<(usize, bool)> {
+        if let Some((last, i)) = self.last
+            && last == *job
+        {
+            return Some((i, false));
+        }
         let mut at = Self::hash(job);
         loop {
             let placed = self.places[at];
@@ -901,6 +914,7 @@ impl Jobs {
             }
             let n = usize::from(placed & Self::PLACE_MASK);
             if self.known[n - 1] == *job {
+                self.last = Some((*job, n - 1));
                 return Some((n - 1, false));
             }
             at = (at + 1) % Jobs::PLACES;
@@ -911,6 +925,7 @@ impl Jobs {
         }
         self.known.push(*job);
         self.places[at] = (self.generation << Self::PLACE_BITS) | (i as u16 + 1);
+        self.last = Some((*job, i));
         Some((i, true))
     }
 }
