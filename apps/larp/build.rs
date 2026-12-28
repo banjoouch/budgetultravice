@@ -207,7 +207,8 @@ fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
-    let out = repo.join("target").join("shader-replace");
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| repo.join("target"));
+    let out = target.join("shader-replace");
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");
@@ -221,7 +222,7 @@ fn replacements() {
     // separate Cargo target directories. Serialize the freshness check and
     // publication so another build cannot rename the same DXC staging file.
     let guard = std::fs::File::options().create(true).truncate(false).read(true).write(true)
-        .open(repo.join("target").join("shader-replace.lock"))
+        .open(target.join("shader-replace.lock"))
         .expect("open shader replacement build lock");
     guard.lock().expect("lock shader replacement outputs");
     let mut include = None;

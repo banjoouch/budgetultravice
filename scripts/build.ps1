@@ -116,9 +116,15 @@ try {
     Get-Runtimes $Runtimes
 
     # Made again, so that no shader is packed whose source is gone.
-    $shaderReplace = Join-Path $target 'shader-replace'
+    $shaderReplace = if ($env:CARGO_TARGET_DIR) {
+        Join-Path $target 'release\shader-replace'
+    } else {
+        Join-Path $target 'shader-replace'
+    }
     if (-not $SkipBuild) {
-        if (Test-Path $shaderReplace) { Remove-Item $shaderReplace -Recurse -Force }
+        foreach ($dir in @((Join-Path $target 'shader-replace'), (Join-Path $target 'release\shader-replace'))) {
+            if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+        }
         $env:VODKA_BUILD_ID = "budgetvice-$version"
         $flags = @('-Ctarget-cpu=x86-64-v3')
         if ($ProfileData) { $flags += "-Cprofile-use=$(Resolve-Path $ProfileData)" }
