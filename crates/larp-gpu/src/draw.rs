@@ -1002,6 +1002,9 @@ pub(crate) struct State {
     /// (`crate::meshemu::Batch`): ended by whatever may write arguments or
     /// waits for writes ([`State::corner_close`]).
     corner: Option<crate::meshemu::Batch>,
+    /// Whether the current title pipeline can store, cached while a mesh
+    /// batch is open so each draw need not resolve and scan its stages again.
+    corner_stores: Option<(usize, bool)>,
     /// CPU-side deduplication workspace reused across corner batches.
     mesh_jobs: crate::meshemu::Jobs,
     /// Whether the host list's index buffer is the one of the mesh draws
@@ -7460,6 +7463,7 @@ impl State {
             noted_pipelines,
             kept_unk,
             corner,
+            corner_stores,
             mesh_jobs,
             cbv_cache_key,
             cbv_epoch,
@@ -7588,6 +7592,7 @@ impl State {
         noted_pipelines.clear();
         kept_unk.reuse();
         *corner = None;
+        *corner_stores = None;
         mesh_jobs.clear();
         *cbv_cache_key = Default::default();
         *cbv_epoch = 0;
@@ -7630,14 +7635,28 @@ impl State {
     /// As [`State::corner_close`] if the bound pipeline's shaders can store
     /// to buffers (asked only while a batch is open).
     fn corner_close_if_stores(&mut self) {
-        if self.corner.is_some()
-            && crate::pipeline::host_pipeline(self.pipeline as This).is_none_or(|p| {
-                p.stages.iter().any(|stage| {
-                    let t = stage.translated();
-                    t.stores || t.stores_by_address
-                })
-            })
-        {
+        if self.corner.is_none() {
+            return;
+        }
+        let pipeline = self.pipeline;
+        let stores = self
+            .corner_stores
+            .filter(|(cached, _)| *cached == pipeline)
+            .map(|(_, stores)| stores);
+        let stores = stores.unwrap_or_else(|| {
+            let Some(p) = crate::pipeline::host_pipeline(pipeline as This) else {
+                // Keep the conservative behavior while the host pipeline is
+                // unavailable, but do not cache it: it may be ready next draw.
+                return true;
+            };
+            let stores = p.stages.iter().any(|stage| {
+                let t = stage.translated();
+                t.stores || t.stores_by_address
+            });
+            self.corner_stores = Some((pipeline, stores));
+            stores
+        });
+        if stores {
             self.corner = None;
         }
     }
@@ -7879,6 +7898,7 @@ impl State {
             input_copies,
             carried_inputs,
             mesh_indices,
+            corner_stores,
             rect_indirect_cache: _,
             clamp_run,
             corner,
@@ -7985,6 +8005,7 @@ impl State {
         // Nor a batch of corner records: a new one reads its records after
         // everything the recording before wrote.
         *corner = None;
+        *corner_stores = None;
     }
 
     /// Flushes buffered COM holds into `list`'s deferred holds under one lock
@@ -8401,15 +8422,21 @@ impl State {
     pub(crate) fn set_constants(&mut self, compute: bool, slot: u32, values: &[u32], offset: u32) {
         let roots = self.roots(compute);
         let s = slot as usize;
+        let start = offset as usize;
+        let end = start + values.len();
+        if let Some(Root::Constants(c)) = roots.get(s)
+            && c.get(start..end) == Some(values)
+        {
+            return;
+        }
         if !matches!(roots.get(s), Some(Root::Constants(_))) {
             set(roots, slot, Root::Constants(smallvec::SmallVec::new()));
         }
         if let Root::Constants(c) = &mut roots[s] {
-            let end = offset as usize + values.len();
             if c.len() < end {
                 c.resize(end, 0);
             }
-            c[offset as usize..end].copy_from_slice(values);
+            c[start..end].copy_from_slice(values);
         }
     }
 
