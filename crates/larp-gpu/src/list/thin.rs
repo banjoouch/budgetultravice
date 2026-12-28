@@ -3595,7 +3595,7 @@ fn cap_16t() -> bool {
 fn threads_for(logical: usize, physical: usize, explicit: Option<usize>, cap_16t: bool) -> usize {
     if let Some(n) = explicit.filter(|&n| n != 0) {
         n.min(MOST_THREADS)
-    } else if logical <= 4 || (1..=2).contains(&physical) {
+    } else if logical <= 2 || (1..=2).contains(&physical) || (physical == 0 && logical <= 4) {
         2
     } else if logical <= 8 || (3..=4).contains(&physical) {
         3
