@@ -933,6 +933,9 @@ pub(crate) struct Batch {
     base: u64,
     /// The host copies the pass reads, by number (0: none).
     sources: [u64; SOURCES],
+    /// Last source resolved by [`Batch::place`], which consecutive mesh
+    /// records commonly share.
+    last_source: (u64, usize),
     /// The first three of [`DRAWN`] from it, told when it ends: all threads
     /// that translate count there.
     drawn: [u32; 3],
@@ -1065,11 +1068,13 @@ impl Batch {
                 clamp_after(list, &scratch);
             }
         }
+        let last_source = (sources[0].0, 0);
         Some(Batch {
             table: jobs as usize,
             scratch,
             base,
             sources: sources.map(|(id, _)| id),
+            last_source,
             drawn: [0; 3],
             heap: index.map(|(_, heap)| heap.ptr),
         })
@@ -1097,7 +1102,15 @@ impl Batch {
             Groups::Record(copy, offset) => {
                 let word = u32::try_from(offset / 4).ok().filter(|_| offset.is_multiple_of(4))?;
                 word.checked_add(3)?;
-                (self.sources.iter().position(|&s| s == copy.id())? as u32, word)
+                let id = copy.id();
+                let source = if self.last_source.0 == id {
+                    self.last_source.1
+                } else {
+                    let source = self.sources.iter().position(|&s| s == id)?;
+                    self.last_source = (id, source);
+                    source
+                };
+                (source as u32, word)
             }
             // (only the passes of indexed draws know these)
             Groups::Count(n) => {
