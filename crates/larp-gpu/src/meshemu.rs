@@ -817,11 +817,22 @@ pub(crate) fn way<'a>(kept: &'a OnceLock<Way>, pso: &ID3D12PipelineState) -> Opt
 static RECENT: std::sync::Mutex<Vec<std::sync::Weak<crate::shadow::Shadow>>> = std::sync::Mutex::new(Vec::new());
 
 /// [`RECENT`] that live, `first` put in front of them; the others.
-fn recent(first: &std::sync::Arc<crate::shadow::Shadow>) -> Vec<(u64, ID3D12Resource)> {
+fn recent(
+    first: &std::sync::Arc<crate::shadow::Shadow>,
+) -> smallvec::SmallVec<[(u64, ID3D12Resource); SOURCES - 1]> {
     let mut copies = RECENT.lock().unwrap_or_else(|e| e.into_inner());
-    let live: Vec<_> =
-        copies.iter().filter_map(std::sync::Weak::upgrade).filter(|c| c.id() != first.id()).collect();
-    *copies = std::iter::once(first).chain(&live).take(SOURCES).map(std::sync::Arc::downgrade).collect();
+    let live: smallvec::SmallVec<[std::sync::Arc<crate::shadow::Shadow>; SOURCES - 1]> = copies
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .filter(|c| c.id() != first.id())
+        .take(SOURCES - 1)
+        .collect();
+    // Keep the backing allocation across batches. The list has at most four
+    // sources, so rebuilding this vector never needs to grow after its first
+    // use.
+    copies.clear();
+    copies.push(std::sync::Arc::downgrade(first));
+    copies.extend(live.iter().map(std::sync::Arc::downgrade));
     live.iter().map(|c| (c.id(), c.buffer.clone())).collect()
 }
 
