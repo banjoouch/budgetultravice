@@ -234,12 +234,14 @@ pub fn native_available() -> bool {
 // exactly 1.0 opts into DLAA, including LARP_UPSCALER_SCALE overrides.
 const NATIVE: f32 = 0.98;
 const QUALITY: f32 = 2.0 / 3.0;
+const PERFORMANCE: f32 = 0.5;
 
 /// The host upscaler's Auto choice, shared with the F10 value label.
 pub const fn default_scale(console: Console) -> f32 {
     match console {
-        Console::SeriesS => QUALITY,
-        Console::SeriesX => 0.5,
+        // The Series S profile is used on 4 GB PC cards too. Performance
+        // keeps the default render workload and memory use reasonable there.
+        Console::SeriesS | Console::SeriesX => PERFORMANCE,
     }
 }
 
