@@ -246,7 +246,8 @@ void fill(uint3 id : SV_GroupID, uint slot : SV_GroupIndex) {
     uint from = (head.y >> 16) | ((head.x << 1) & 0x10000);
     uint t = word(geometry, 12 + clusters * 16 + (slot - triangles * copy + from) * 4);
     uint3 v = (uint3(t, t >> 7, t >> 14) & 127) + vertices * copy;
-    bool drawn = clusters != 0 && slot < all_triangles && all_vertices - 1 < 128 && all_triangles - 1 < 128
-        && all(v < all_vertices) && v.x != v.y && v.y != v.z && v.x != v.z;
+    // The guards above already proved the cluster, slot and vertex-count
+    // conditions. Keep only the per-triangle checks here.
+    bool drawn = all(v < all_vertices) && v.x != v.y && v.y != v.z && v.x != v.z;
     indices.Store3(output, base | (drawn ? v : 0));
 }
